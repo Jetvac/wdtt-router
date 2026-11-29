@@ -16,8 +16,9 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Login is a one-time way in for a server that does not know the app's key
-// yet. It is used once to add the key and is never stored.
+// Login is a way in for a server that does not know the app's key yet. It
+// is used to add the key; only a password, and only when the user asks for
+// it, is kept (Store.SavePassword).
 type Login struct {
 	Password   string
 	Key        string // a private key in OpenSSH or PEM format
@@ -26,15 +27,19 @@ type Login struct {
 
 var (
 	errAuth        = errors.New("сервер не принял ключ приложения")
+	errRefused     = errors.New("сервер не принял пароль или ключ")
 	errHostChanged = errors.New("ключ SSH сервера изменился с прошлого подключения: если сервер не переустанавливали, кто-то может перехватывать соединение. Если переустанавливали — удалите сервер из списка и добавьте снова")
 )
 
 // dial connects to a server over SSH. A server seen for the first time is
 // trusted and its host key returned for remembering; later the key must
-// match.
+// match. A nil signer leaves the app's key out (to check a password).
 func dial(ctx context.Context, srv Server, signer ssh.Signer, login *Login) (*ssh.Client, string, error) {
 	var seen string
-	methods := []ssh.AuthMethod{ssh.PublicKeys(signer)}
+	var methods []ssh.AuthMethod
+	if signer != nil {
+		methods = append(methods, ssh.PublicKeys(signer))
+	}
 	if login != nil && login.Key != "" {
 		var k ssh.Signer
 		var err error
@@ -91,7 +96,7 @@ func dial(ctx context.Context, srv Server, signer ssh.Signer, login *Login) (*ss
 			if login == nil {
 				return nil, seen, errAuth
 			}
-			return nil, seen, errors.New("сервер не принял пароль или ключ")
+			return nil, seen, errRefused
 		}
 		return nil, "", fmt.Errorf("SSH: %w", err)
 	}

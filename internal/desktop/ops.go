@@ -126,24 +126,47 @@ func detect(ctx context.Context, cl *ssh.Client) (checkResult, error) {
 }
 
 // addServer adds a server to the list: it connects (with the app's key or
-// the one-time login), puts the app's key on the server and checks that the
-// key alone works, then reports what is installed.
-func (a *App) addServer(ctx context.Context, o *op, srv Server, login *Login) (any, error) {
+// the login), puts the app's key on the server and checks that the key
+// alone works, then reports what is installed. With remember, the root
+// password is checked on its own and saved; a password given without it
+// forgets one saved before.
+func (a *App) addServer(ctx context.Context, o *op, srv Server, login *Login, remember bool) (any, error) {
+	known := false
 	for _, s := range a.store.List() {
 		if s.Host == srv.Host && s.Port == srv.Port {
-			srv.ID, srv.HostKey, srv.Added = s.ID, s.HostKey, s.Added
+			srv.ID, srv.HostKey, srv.Added, srv.Sealed = s.ID, s.HostKey, s.Added, s.Sealed
+			srv.KeyRestored, srv.KeyRestoredAt = s.KeyRestored, s.KeyRestoredAt
 			if srv.Name == srv.Host && s.Name != "" {
 				srv.Name = s.Name
 			}
+			known = true
 		}
 	}
 	if srv.ID == "" {
 		srv.ID = randomHex(6)
 	}
+	// The password the user typed (a saved one may stand in for it below).
+	password := ""
+	if login != nil {
+		password = login.Password
+	}
+	if remember && password == "" {
+		return nil, errors.New("чтобы запомнить пароль root, введите его")
+	}
 	o.Log("Подключаюсь к %s:%d…", srv.Host, srv.Port)
 	cl, hostKey, err := dial(ctx, srv, a.store.Signer(), login)
+	if errors.Is(err, errAuth) && known {
+		if pw, ok := a.store.Password(srv.ID); ok {
+			o.Log("Сервер не знает ключ приложения — вхожу по сохранённому паролю root")
+			login = &Login{Password: pw}
+			cl, hostKey, err = dial(ctx, srv, a.store.Signer(), login)
+			if errors.Is(err, errRefused) {
+				return nil, errSavedPassword
+			}
+		}
+	}
 	if errors.Is(err, errAuth) {
-		o.Log("Сервер ещё не знает ключ приложения — нужен пароль root (один раз)")
+		o.Log("Сервер ещё не знает ключ приложения — нужен пароль root")
 		return checkResult{State: stateNeedLogin}, nil
 	}
 	if err != nil {
@@ -161,10 +184,7 @@ func (a *App) addServer(ctx context.Context, o *op, srv Server, login *Login) (a
 	o.Log("Система: %s", res.OS)
 	if login != nil {
 		o.Log("Добавляю ключ приложения на сервер")
-		pub := a.store.PublicKey(a.device)
-		b64 := strings.Fields(pub)[1]
-		cmd := fmt.Sprintf(`umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && (grep -qF %s ~/.ssh/authorized_keys || echo %s >> ~/.ssh/authorized_keys)`, shellQuote(b64), shellQuote(pub))
-		if _, err := run(ctx, cl, cmd); err != nil {
+		if err := a.putKey(ctx, cl); err != nil {
 			return nil, fmt.Errorf("не удалось добавить ключ: %w", err)
 		}
 		check, _, err := dial(ctx, srv, a.store.Signer(), nil)
@@ -172,7 +192,17 @@ func (a *App) addServer(ctx context.Context, o *op, srv Server, login *Login) (a
 			return nil, fmt.Errorf("ключ добавлен, но вход по нему не работает (%v). Проверьте, что в sshd разрешён вход по ключу (PubkeyAuthentication)", err)
 		}
 		check.Close()
-		o.Log("Вход по ключу работает. Пароль больше не нужен и не сохранён")
+		if !remember {
+			o.Log("Вход по ключу работает")
+		}
+	}
+	if remember {
+		// The key may have let the app in whatever the password was.
+		o.Log("Проверяю вход по паролю root отдельно от ключа")
+		if err := a.checkPassword(ctx, srv, password); err != nil {
+			return nil, err
+		}
+		o.Log("Пароль root подходит. Он будет храниться на этом компьютере зашифрованным для вашей учётной записи Windows")
 	}
 	if srv.Added == "" {
 		srv.Added = time.Now().UTC().Format(time.RFC3339)
@@ -182,6 +212,18 @@ func (a *App) addServer(ctx context.Context, o *op, srv Server, login *Login) (a
 		*s = srv
 		s.LastUsed, s.LastEvent, s.Version = lastUsed, lastEvent, res.Version
 	})
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case remember:
+		err = a.store.SavePassword(saved.ID, password)
+	case password != "" && saved.Sealed != "":
+		err = a.store.SavePassword(saved.ID, "")
+		o.Log("Сохранённый ранее пароль root удалён")
+	case password != "":
+		o.Log("Пароль не сохранён")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +253,7 @@ func logState(o *op, r checkResult) {
 // just checks it again.
 func (a *App) serverOp(ctx context.Context, o *op, srv Server, action, publicHost string) (any, error) {
 	o.Log("Подключаюсь к %s…", srv.Name)
-	cl, _, err := dial(ctx, srv, a.store.Signer(), nil)
+	cl, err := a.dialServer(ctx, srv)
 	if err != nil {
 		return nil, err
 	}

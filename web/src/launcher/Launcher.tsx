@@ -6,6 +6,7 @@ import {
   Badge,
   Button,
   Card,
+  Checkbox,
   Collapse,
   Dropdown,
   Form,
@@ -26,6 +27,7 @@ import {
   CloudServerOutlined,
   DeleteOutlined,
   EditOutlined,
+  KeyOutlined,
   MoonOutlined,
   MoreOutlined,
   PlusOutlined,
@@ -99,10 +101,24 @@ export default function Launcher() {
       },
     })
   }
+  const [remembering, setRemembering] = useState<Server | null>(null)
+  const remember = (s: Server) => setRemembering(s)
+  const forget = (s: Server) =>
+    modal.confirm({
+      title: `Забыть пароль root для «${s.name}»?`,
+      content: 'Если сервер снова сотрёт ключ приложения, придётся добавить сервер заново с паролем.',
+      okText: 'Забыть',
+      onOk: async () => {
+        await call('DELETE', `servers/${s.id}/password`)
+        load()
+      },
+    })
   const remove = (s: Server) =>
     modal.confirm({
       title: `Убрать «${s.name}» из списка?`,
-      content: 'Панель на сервере продолжит работать. Ключ приложения останется на сервере — добавить сервер снова можно будет без пароля.',
+      content: `Панель на сервере продолжит работать. Ключ приложения останется на сервере — добавить сервер снова можно будет без пароля.${
+        s.password_saved ? ' Сохранённый пароль root будет удалён.' : ''
+      }`,
       okText: 'Убрать',
       okButtonProps: { danger: true },
       onOk: async () => {
@@ -159,6 +175,9 @@ export default function Launcher() {
                           { key: 'check', icon: <ReloadOutlined />, label: 'Проверить сервер', onClick: () => setManage({ server: s, action: 'check' }) },
                           { key: 'update', icon: <SyncOutlined />, label: 'Обновить панель', onClick: () => setManage({ server: s, action: 'update' }) },
                           { key: 'restart', icon: <ReloadOutlined />, label: 'Перезапустить панель', onClick: () => setManage({ server: s, action: 'restart' }) },
+                          s.password_saved
+                            ? { key: 'forget', icon: <KeyOutlined />, label: 'Забыть пароль root', onClick: () => forget(s) }
+                            : { key: 'remember', icon: <KeyOutlined />, label: 'Запомнить пароль root…', onClick: () => remember(s) },
                           { key: 'rename', icon: <EditOutlined />, label: 'Переименовать', onClick: () => rename(s) },
                           { type: 'divider' },
                           { key: 'remove', icon: <DeleteOutlined />, danger: true, label: 'Убрать из списка', onClick: () => remove(s) },
@@ -179,6 +198,11 @@ export default function Launcher() {
                       <Space size={8} wrap>
                         <span>{s.name}</span>
                         {s.active && <Tag color="success">подключено</Tag>}
+                        {s.password_saved && (
+                          <Tag icon={<KeyOutlined />} title="Если сервер сотрёт ключ приложения, приложение войдёт по паролю и вернёт ключ">
+                            пароль root сохранён
+                          </Tag>
+                        )}
                       </Space>
                     }
                     description={
@@ -189,6 +213,11 @@ export default function Launcher() {
                         </Typography.Text>
                         {s.version && <Typography.Text type="secondary">панель {s.version}</Typography.Text>}
                         {s.last_used && <Typography.Text type="secondary">открывали {fromNow(s.last_used)}</Typography.Text>}
+                        {!!s.key_restored && s.key_restored_at && (
+                          <Typography.Text type="warning" title="Сервер стирает SSH-ключи root — обычно это скрипт провайдера; панель показывает его в разделе защиты сервера">
+                            сервер стирал ключ приложения: {s.key_restored} раз, последний {fromNow(s.key_restored_at)} — ключ возвращён по паролю
+                          </Typography.Text>
+                        )}
                       </Space>
                     }
                   />
@@ -214,7 +243,72 @@ export default function Launcher() {
         />
       </Modal>
       {manage && <ManageModal server={manage.server} action={manage.action} onClose={() => (setManage(null), load())} onOpen={() => open(manage.server)} />}
+      {remembering && (
+        <RememberPassword
+          server={remembering}
+          onClose={(saved) => {
+            setRemembering(null)
+            if (saved) {
+              message.success('Пароль проверен и сохранён')
+              load()
+            }
+          }}
+        />
+      )}
     </div>
+  )
+}
+
+/** Checks a server's root password (alone, without the app's key) and saves it. */
+function RememberPassword({ server, onClose }: { server: Server; onClose: (saved: boolean) => void }) {
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const save = async () => {
+    if (!password || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await call('PUT', `servers/${server.id}/password`, { password })
+      onClose(true)
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal
+      open
+      title={
+        <Space>
+          <KeyOutlined />
+          {`Запомнить пароль root для «${server.name}»`}
+        </Space>
+      }
+      width={540}
+      okText="Проверить и запомнить"
+      okButtonProps={{ disabled: !password }}
+      confirmLoading={busy}
+      onOk={save}
+      onCancel={() => onClose(false)}
+      maskClosable={!busy}
+    >
+      <Typography.Paragraph type="secondary">
+        Если сервер сотрёт ключ приложения (так делает скрипт установки некоторых провайдеров), приложение войдёт по этому паролю и вернёт ключ само — не придётся
+        добавлять сервер заново. Пароль хранится на этом компьютере зашифрованным для вашей учётной записи Windows, как и ключ приложения. Работает, пока на сервере
+        разрешён вход root по паролю.
+      </Typography.Paragraph>
+      <Input.Password
+        autoFocus
+        autoComplete="off"
+        placeholder="Пароль root"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        onPressEnter={save}
+      />
+      {error && <Alert style={{ marginTop: 12 }} type="error" showIcon title={error} />}
+    </Modal>
   )
 }
 
@@ -261,7 +355,8 @@ function KeyCard({ state }: { state: AppState }) {
               <Typography.Paragraph type="secondary">
                 Приложение входит на сервер с панелью по этому SSH-ключу. Закрытая часть хранится в зашифрованном виде и привязана к вашей учётной записи Windows —
                 скопированный на другой компьютер файл не сработает. Пароль root нужен только при добавлении сервера, а если добавить этот ключ на сервер заранее (например,
-                в панели хостинга), пароль не понадобится вовсе.
+                в панели хостинга), пароль не понадобится вовсе. Если сервер стирает ключ, включите для него «Запомнить пароль root» (меню сервера): приложение будет
+                возвращать ключ само.
               </Typography.Paragraph>
               <Typography.Paragraph code copyable style={{ wordBreak: 'break-all', marginBottom: 0 }}>
                 {state.public_key}
@@ -284,6 +379,7 @@ interface AddForm {
   name?: string
   key?: string
   passphrase?: string
+  remember?: boolean
 }
 
 function AddServer({ state, onDone, onClose }: { state: AppState; onDone: () => void; onClose?: () => void }) {
@@ -294,6 +390,7 @@ function AddServer({ state, onDone, onClose }: { state: AppState; onDone: () => 
   const [error, setError] = useState('')
   const [needLogin, setNeedLogin] = useState(false)
   const [busy, setBusy] = useState(false)
+  const keep = Form.useWatch('remember', form)
 
   const submit = async () => {
     const v = await form.validateFields()
@@ -335,8 +432,9 @@ function AddServer({ state, onDone, onClose }: { state: AppState; onDone: () => 
               title="Сервер ещё не знает ключ приложения"
               description={
                 <>
-                  Введите пароль root (его присылает хостинг). Он нужен один раз: приложение добавит на сервер свой ключ и дальше будет входить по нему. Пароль нигде не
-                  сохраняется. Если вход по паролю на сервере отключён, выполните на нём под root эту команду и нажмите «Подключить» без пароля:
+                  Введите пароль root (его присылает хостинг): приложение добавит на сервер свой ключ и дальше будет входить по нему. Если сервер стирает ключ при каждом
+                  запуске приложения, включите «Запомнить пароль root». Если вход по паролю на сервере отключён, выполните на нём под root эту команду и нажмите
+                  «Подключить» без пароля:
                   <Typography.Paragraph
                     code
                     copyable={{ text: `mkdir -p ~/.ssh && echo '${state.public_key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys` }}
@@ -354,10 +452,19 @@ function AddServer({ state, onDone, onClose }: { state: AppState; onDone: () => 
             extra={
               needLogin
                 ? 'Или добавьте ключ приложения командой выше и нажмите «Подключить» без пароля.'
-                : 'Не нужен, если ключ приложения уже добавлен на сервер. Пароль используется один раз и не сохраняется.'
+                : keep
+                  ? 'Нужен, чтобы его запомнить.'
+                  : 'Не нужен, если ключ приложения уже добавлен на сервер. Без переключателя ниже пароль используется один раз и не сохраняется.'
             }
           >
             <Input.Password size="large" autoComplete="off" />
+          </Form.Item>
+          <Form.Item
+            name="remember"
+            valuePropName="checked"
+            extra="Если сервер сотрёт ключ приложения (так делает скрипт установки некоторых провайдеров), приложение войдёт по паролю и вернёт ключ само. Пароль хранится на этом компьютере зашифрованным для вашей учётной записи Windows, как и ключ приложения."
+          >
+            <Checkbox>Запомнить пароль root</Checkbox>
           </Form.Item>
           <Collapse
             ghost

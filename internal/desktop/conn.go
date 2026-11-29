@@ -72,7 +72,7 @@ func (c *Conn) sshClient(ctx context.Context) (*ssh.Client, error) {
 	if c.client != nil {
 		return c.client, nil
 	}
-	cl, _, err := dial(ctx, c.srv, c.app.store.Signer(), nil)
+	cl, err := c.app.dialServer(ctx, c.srv)
 	if err != nil {
 		return nil, err
 	}

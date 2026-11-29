@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -33,6 +34,15 @@ type Server struct {
 	LastUsed  string `json:"last_used,omitempty"`
 	Version   string `json:"version,omitempty"`
 	LastEvent int64  `json:"last_event,omitempty"` // newest panel event already shown as a notification
+	// Sealed is the root password, kept only when the user turned on
+	// «Запомнить пароль root»: DPAPI-encrypted for the Windows user like
+	// the app's key, base64. It lets the app put its key back by itself
+	// when the server loses it.
+	Sealed string `json:"sealed_password,omitempty"`
+	// KeyRestored counts the times the app found its key gone and put it
+	// back with the saved password; KeyRestoredAt is the last one.
+	KeyRestored   int    `json:"key_restored,omitempty"`
+	KeyRestoredAt string `json:"key_restored_at,omitempty"`
 }
 
 // Store is the app's state in its own folder: servers.json and the app's
@@ -141,6 +151,44 @@ func (s *Store) Update(id string, f func(*Server)) (Server, error) {
 	}
 	f(&s.servers[i])
 	return s.servers[i], s.save()
+}
+
+// SavePassword keeps a server's root password, encrypted for the Windows
+// user; "" forgets it.
+func (s *Store) SavePassword(id, password string) error {
+	sealed := ""
+	if password != "" {
+		b, err := protect([]byte(password))
+		if err != nil {
+			return fmt.Errorf("не удалось зашифровать пароль: %w", err)
+		}
+		sealed = base64.StdEncoding.EncodeToString(b)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.servers, func(v Server) bool { return v.ID == id })
+	if i < 0 {
+		return errors.New("сервер не найден")
+	}
+	s.servers[i].Sealed = sealed
+	return s.save()
+}
+
+// Password is a server's saved root password.
+func (s *Store) Password(id string) (string, bool) {
+	srv, ok := s.Get(id)
+	if !ok || srv.Sealed == "" {
+		return "", false
+	}
+	b, err := base64.StdEncoding.DecodeString(srv.Sealed)
+	if err != nil {
+		return "", false
+	}
+	p, err := unprotect(b)
+	if err != nil || len(p) == 0 {
+		return "", false
+	}
+	return string(p), true
 }
 
 func (s *Store) Delete(id string) error {

@@ -158,7 +158,8 @@ func (a *App) static(w http.ResponseWriter, r *http.Request) {
 
 type serverView struct {
 	Server
-	Active bool `json:"active"`
+	Active        bool `json:"active"`
+	PasswordSaved bool `json:"password_saved"`
 }
 
 func (a *App) api(w http.ResponseWriter, r *http.Request) {
@@ -182,7 +183,9 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		slices.SortStableFunc(list, func(x, y Server) int { return strings.Compare(y.LastUsed, x.LastUsed) })
 		views := make([]serverView, len(list))
 		for i, s := range list {
-			views[i] = serverView{s, s.ID == active}
+			saved := s.Sealed != ""
+			s.Sealed = "" // the window never gets the password, even sealed
+			views[i] = serverView{s, s.ID == active, saved}
 		}
 		state["servers"] = views
 		writeJSON(w, 200, state)
@@ -190,6 +193,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Name, Host, User, Password, Key, Passphrase string
 			Port                                        int
+			Remember                                    bool
 		}
 		if !decodeJSON(w, r, &body) {
 			return
@@ -203,7 +207,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		if body.Password == "" && body.Key == "" {
 			login = nil
 		}
-		writeJSON(w, 202, map[string]string{"op": a.startOp(func(ctx context.Context, o *op) (any, error) { return a.addServer(ctx, o, srv, login) })})
+		writeJSON(w, 202, map[string]string{"op": a.startOp(func(ctx context.Context, o *op) (any, error) { return a.addServer(ctx, o, srv, login, body.Remember) })})
 	case r.Method == "GET" && len(parts) == 2 && parts[0] == "ops":
 		a.mu.Lock()
 		o := a.ops[parts[1]]
@@ -248,6 +252,27 @@ func (a *App) serverAPI(w http.ResponseWriter, r *http.Request, srv Server, acti
 		writeJSON(w, 202, map[string]string{"op": a.startOp(func(ctx context.Context, o *op) (any, error) {
 			return a.serverOp(ctx, o, srv, action, body.PublicHost)
 		})})
+	case r.Method == "PUT" && action == "password":
+		var body struct {
+			Password string `json:"password"`
+		}
+		if !decodeJSON(w, r, &body) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		if err := a.rememberPassword(ctx, srv, body.Password); err != nil {
+			apiErr(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	case r.Method == "DELETE" && action == "password":
+		if err := a.store.SavePassword(srv.ID, ""); err != nil {
+			apiErr(w, 500, err.Error())
+			return
+		}
+		log.Printf("%s: root password forgotten", srv.Host)
+		writeJSON(w, 200, map[string]bool{"ok": true})
 	case r.Method == "PATCH" && action == "":
 		var body struct {
 			Name string `json:"name"`
@@ -310,7 +335,7 @@ func (a *App) Connect(ctx context.Context, id string) error {
 		c.Close()
 		switch {
 		case errors.Is(err, errAuth):
-			err = errors.New("сервер больше не принимает ключ приложения. Добавьте сервер заново, указав пароль root")
+			err = errors.New("сервер больше не принимает ключ приложения. Добавьте сервер заново, указав пароль root, и включите «Запомнить пароль root» — тогда приложение будет возвращать ключ само")
 		case errors.Is(err, errOldPanel):
 			err = errors.New("панель на сервере устарела и не поддерживает приложение: обновите её (меню сервера → «Обновить панель»)")
 		}

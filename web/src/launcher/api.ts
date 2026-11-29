@@ -10,6 +10,11 @@ export interface Server {
   last_used?: string
   version?: string
   active: boolean
+  /** The root password is saved (encrypted for the Windows user). */
+  password_saved: boolean
+  /** How many times the app found its key gone and put it back with the saved password. */
+  key_restored?: number
+  key_restored_at?: string
 }
 
 export interface AppState {
