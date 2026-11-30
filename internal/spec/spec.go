@@ -78,6 +78,10 @@ type LinkSpec struct {
 // tunnel only when every server of the chain reports it.
 const FeatureLink = "link"
 
+// FeatureBotBookmark: the agent reports the Telegram bot's bookmark
+// (Status.BotCursor; absent means the bot would start fresh here).
+const FeatureBotBookmark = "bot_bookmark"
+
 // LinkStatus is what the tunnel service reports (agent Status.Link).
 type LinkStatus struct {
 	Role      string `json:"role"`
@@ -177,7 +181,17 @@ type MeshSpec struct {
 	NodeName string `json:"node_name,omitempty"`
 	CFNodeID string `json:"cf_node_id,omitempty"`
 	Token    string `json:"token,omitempty"`
+	// RestartAt restarts the Mesh client (warp-svc, which leaks memory)
+	// every day at this time: "HH:MM" and a time zone, "00:00 Europe/Moscow".
+	// Empty turns the planned restart off.
+	RestartAt string `json:"restart_at,omitempty"`
 }
+
+// reRestartAt: "HH:MM" and an IANA time zone name.
+var reRestartAt = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9] [A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*$`)
+
+// ValidRestartAt checks a planned restart time ("" is off).
+func ValidRestartAt(s string) bool { return s == "" || reRestartAt.MatchString(s) }
 
 // HopSpec is the VLESS inbound of a relay or exit node. It listens only on the
 // node's Mesh address. A relay may forward only to Next; an exit releases to
@@ -402,6 +416,9 @@ func (s *NodeSpec) Validate() error {
 		if !reName.MatchString(s.Mesh.NodeName) || s.Mesh.Token == "" || strings.ContainsAny(s.Mesh.Token, " \r\n'\"") {
 			return errors.New("invalid Mesh enrolment")
 		}
+		if !ValidRestartAt(s.Mesh.RestartAt) {
+			return errors.New("invalid Mesh restart time")
+		}
 	}
 	if (s.Role == RoleRelay || s.Role == RoleExit) != (s.Hop != nil) {
 		return errors.New("hop settings must be present exactly on relay and exit nodes")
@@ -531,6 +548,10 @@ type Status struct {
 	MeshStatus    string `json:"mesh_status"`
 	MeshIP        string `json:"mesh_ip"`
 	MeshVersion   string `json:"mesh_version"`
+	// MeshMemMB is warp-svc's memory in RAM and swap; MeshRestarts counts
+	// the times systemd started it again by itself (its memory cap).
+	MeshMemMB    int64 `json:"mesh_mem_mb,omitempty"`
+	MeshRestarts int   `json:"mesh_restarts,omitempty"`
 
 	XrayInstalled bool   `json:"xray_installed"`
 	XrayVersion   string `json:"xray_version"`
@@ -556,6 +577,9 @@ type Status struct {
 
 	// Features of this agent (FeatureLink).
 	Features []string `json:"features,omitempty"`
+	// BotCursor is the Telegram bot's bookmark on this server: the last
+	// event it has sent. Absent when the bot has never run here.
+	BotCursor *int64 `json:"bot_cursor,omitempty"`
 	// Link: the chain tunnel service, when it runs here.
 	Link *LinkStatus `json:"link,omitempty"`
 

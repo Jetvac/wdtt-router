@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Jetvac/wdtt-router/internal/spec"
@@ -78,4 +79,17 @@ func reconcileBot(ctx context.Context, b *spec.BotSpec, changed *[]string) error
 		*changed = append(*changed, "bot: started")
 	}
 	return nil
+}
+
+// botBookmark reads the bot's bookmark here (nil when it never ran here).
+func botBookmark() *int64 {
+	b, err := os.ReadFile(botStateDir + "/last_event")
+	if err != nil {
+		return nil
+	}
+	v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &v
 }

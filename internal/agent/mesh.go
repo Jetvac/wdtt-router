@@ -117,6 +117,8 @@ func reconcileMesh(ctx context.Context, m spec.MeshSpec, changed *[]string) erro
 		_, _ = warp(ctx, "disconnect")
 		_, _ = warp(ctx, "registration", "delete")
 		_ = os.Remove(meshStatePath)
+		removeWarpLimit(ctx)
+		_ = reconcileWarpRestart(ctx, "", changed)
 		*changed = append(*changed, "mesh: left")
 		return nil
 	}
@@ -136,6 +138,12 @@ func reconcileMesh(ctx context.Context, m spec.MeshSpec, changed *[]string) erro
 			return err
 		}
 		*changed = append(*changed, "mesh: registered")
+	}
+	if err := reconcileWarpLimit(ctx, changed); err != nil {
+		Logf("warp-svc memory cap: %v", err) // Mesh works without it
+	}
+	if err := reconcileWarpRestart(ctx, m.RestartAt, changed); err != nil {
+		Logf("planned Mesh restart: %v", err)
 	}
 	if !meshConnected(ctx) || MeshAddress() == "" {
 		_, _ = warp(ctx, "connect")
@@ -159,6 +167,8 @@ func purgeWarp(ctx context.Context) {
 		_, _ = warp(ctx, "disconnect")
 		_, _ = warp(ctx, "registration", "delete")
 	}
+	removeWarpLimit(ctx)
+	_ = reconcileWarpRestart(ctx, "", new([]string))
 	if exists("/usr/bin/warp-svc") || exists("/bin/warp-svc") {
 		Logf("removing cloudflare-warp package")
 		_ = run(ctx, "apt-get", "purge", "-y", "-qq", "cloudflare-warp")

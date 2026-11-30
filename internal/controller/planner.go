@@ -186,7 +186,7 @@ func (a *App) Plan() (map[int64]*spec.NodeSpec, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s: нет токена Mesh-узла", n.Name)
 			}
-			s.Mesh = spec.MeshSpec{Enabled: true, NodeName: n.CFNodeName, CFNodeID: n.CFNodeID, Token: tok}
+			s.Mesh = spec.MeshSpec{Enabled: true, NodeName: n.CFNodeName, CFNodeID: n.CFNodeID, Token: tok, RestartAt: a.meshRestartAt()}
 		}
 		s.Firewall = spec.FirewallSpec{Enabled: n.Firewall, SSHPort: n.SSHPort, SSHPublic: n.SSHPublic || n.Local || !s.Mesh.Enabled || a.meshPending(n.ID), SSHAllow: n.SSHAllow, AllowPing: n.AllowPing}
 		s.Hardening = n.Hardening

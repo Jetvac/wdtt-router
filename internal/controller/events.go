@@ -66,13 +66,15 @@ func (a *App) recentEvents(limit int) []Event {
 
 // monitor turns state changes seen by the status refresher into events.
 type monitor struct {
-	mu         sync.Mutex
-	fails      map[int64]int
-	offline    map[int64]time.Time
-	wdttDown   bool
-	turnvkDown bool
-	chainDown  bool
-	round      int
+	mu      sync.Mutex
+	fails   map[int64]int
+	offline map[int64]time.Time
+	// meshRestarts: warp-svc restarts by systemd last seen per server.
+	meshRestarts map[int64]int
+	wdttDown     bool
+	turnvkDown   bool
+	chainDown    bool
+	round        int
 }
 
 // offlineAfter: consecutive failed status checks (one a minute) before a
@@ -100,6 +102,14 @@ func (a *App) observe(ctx context.Context, n Node, err error) {
 		delete(m.offline, n.ID)
 		a.event(EventServer, "🟢 Сервер %s снова на связи (был недоступен %s)", n.Name, ago(time.Since(since)))
 	}
+	// warp-svc restarted by systemd: its memory cap (it leaks on long runs).
+	if m.meshRestarts == nil {
+		m.meshRestarts = map[int64]int{}
+	}
+	if was, seen := m.meshRestarts[n.ID]; seen && n.Status.MeshRestarts > was {
+		a.event(EventServer, "🔄 Mesh-клиент (warp-svc) на сервере %s перезапущен: он дошёл до предела памяти. Mesh пропадал на несколько секунд", n.Name)
+	}
+	m.meshRestarts[n.ID] = n.Status.MeshRestarts
 	// Remembered in the settings so that a panel restart does not repeat it.
 	if h := n.Status.Hardening; h != nil {
 		key := fmt.Sprintf("node:%d:reboot_alerted", n.ID)
@@ -436,20 +446,45 @@ func (a *App) botAuthed(h http.HandlerFunc) http.HandlerFunc {
 }
 
 func (a *App) botSync(w http.ResponseWriter, r *http.Request) {
-	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	var last int64
-	_ = a.Store.DB.QueryRow(`SELECT COALESCE(MAX(id),0) FROM events`).Scan(&last)
+	bookmark, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	last := a.maxEventID()
+	fresh := r.URL.Query().Get("fresh") == "1"
+	// A bot starting fresh skips history; otherwise remember where it is.
+	if fresh {
+		a.noteBotCursor(last)
+	} else {
+		a.noteBotCursor(bookmark)
+	}
+	// Messages dropped in the panel's queue never go out.
+	after := max(bookmark, a.botSkipTo())
+	skip := a.botSkipped(after)
 	al := a.botAlerts()
 	events := []Event{}
-	rows, err := a.Store.DB.Query(`SELECT id,at,kind,text FROM events WHERE id > ? ORDER BY id LIMIT 50`, after)
+	const scan = 500
+	scanned, lastScanned := 0, after
+	// A fresh bot gets nothing old and moves to the newest event.
+	rows, err := a.Store.DB.Query(`SELECT id,at,kind,text FROM events WHERE id > ? ORDER BY id LIMIT ?`, after, scan)
 	if err == nil {
-		for rows.Next() {
+		for !fresh && rows.Next() {
 			var e Event
-			if rows.Scan(&e.ID, &e.At, &e.Kind, &e.Text) == nil && al.wants(e.Kind) {
+			if rows.Scan(&e.ID, &e.At, &e.Kind, &e.Text) != nil {
+				continue
+			}
+			scanned++
+			lastScanned = e.ID
+			if al.wants(e.Kind) && !skip[e.ID] {
 				events = append(events, e)
+				if len(events) == 50 {
+					break
+				}
 			}
 		}
 		rows.Close()
+	}
+	// "last" is how far the bot may move its bookmark: past everything
+	// looked at here, sent or not.
+	if len(events) == 50 || scanned == scan {
+		last = lastScanned
 	}
 	chats := []int64{}
 	for _, c := range a.botChats() {
@@ -462,9 +497,6 @@ func (a *App) botSync(w http.ResponseWriter, r *http.Request) {
 	out := make([]ev, 0, len(events))
 	for _, e := range events {
 		out = append(out, ev{e.ID, e.Text})
-	}
-	if len(events) == 50 {
-		last = events[len(events)-1].ID
 	}
 	writeJSON(w, 200, map[string]any{"chats": chats, "events": out, "last": last})
 }

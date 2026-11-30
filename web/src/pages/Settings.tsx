@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, App, Button, Card, Col, Descriptions, Form, Input, Radio, Row, Select, Space, Typography } from 'antd'
+import { Alert, App, Button, Card, Col, Descriptions, Form, Input, Radio, Row, Select, Space, Switch, Typography } from 'antd'
 import { post, put } from '../api'
 import { useJobs } from '../components/Jobs'
 import { usePoll } from '../util'
@@ -20,6 +20,9 @@ interface SettingsData {
   via_mesh: boolean
   via_tunnel: boolean
   mesh_url: string
+  /** "HH:MM", or "" when the planned restart of the Mesh client is off. */
+  mesh_restart: string
+  mesh_restart_zone: string
 }
 
 export default function Settings() {
@@ -117,6 +120,7 @@ export default function Settings() {
               Сохранить и применить
             </Button>
           </Card>
+          <MeshRestartCard data={data} onSaved={reload} />
           <UpdateCard />
           <BackupCard />
           <DiagnosticsCard />
@@ -164,5 +168,52 @@ export default function Settings() {
         </Space>
       </Col>
     </Row>
+  )
+}
+
+const halfHours = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '30' : '00'}`)
+
+/** A daily restart of the Mesh client (warp-svc leaks memory) on every server with Mesh. */
+function MeshRestartCard({ data, onSaved }: { data: SettingsData; onSaved: () => void }) {
+  const [on, setOn] = useState(data.mesh_restart !== '')
+  const [at, setAt] = useState(data.mesh_restart || '00:00')
+  const [busy, setBusy] = useState(false)
+  const { message } = App.useApp()
+  const { track } = useJobs()
+  useEffect(() => {
+    setOn(data.mesh_restart !== '')
+    setAt(data.mesh_restart || '00:00')
+  }, [data.mesh_restart])
+  const changed = on !== (data.mesh_restart !== '') || (on && at !== data.mesh_restart)
+  const save = async () => {
+    setBusy(true)
+    try {
+      const r = await put<{ job_id: number }>('/api/settings/mesh-restart', { at: on ? at : '' })
+      track(r.job_id, onSaved)
+    } catch (e: any) {
+      message.error(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Card title="Плановый перезапуск Mesh">
+      <Typography.Paragraph type="secondary">
+        Клиент Cloudflare на серверах (warp-svc) со временем занимает всё больше памяти, и Mesh начинает рваться. Раз в день в заданное время он перезапускается на
+        всех серверах с Mesh: Mesh пропадает на 5–10 секунд, открытые соединения клиентов обрываются и открываются заново. Кроме того, при росте выше предела памяти
+        клиент перезапускается сам в любое время.
+      </Typography.Paragraph>
+      <Space wrap align="center">
+        <Switch checked={on} onChange={setOn} />
+        <span>Каждый день в</span>
+        <Select value={at} onChange={setAt} disabled={!on} style={{ width: 96 }} options={halfHours.map((v) => ({ value: v, label: v }))} />
+        <Typography.Text type="secondary">по времени сервера панели ({data.mesh_restart_zone})</Typography.Text>
+      </Space>
+      <div>
+        <Button style={{ marginTop: 12 }} type="primary" loading={busy} disabled={!changed} onClick={save}>
+          Сохранить и применить
+        </Button>
+      </div>
+    </Card>
   )
 }

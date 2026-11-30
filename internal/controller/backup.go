@@ -206,8 +206,10 @@ func (a *App) postDiagnostics(w http.ResponseWriter, r *http.Request, s auth.Ses
 	for _, n := range nodes {
 		fmt.Fprintf(&panel, "%s: last seen %s, last error %q, Mesh %s\n", n.Name, n.LastSeen, n.LastError, n.MeshIP)
 	}
-	fmt.Fprintf(&panel, "\nLast chain check: %s\n\nRecent events:\n", a.Store.Setting("last_probe", "none"))
-	for _, e := range a.recentEvents(50) {
+	fmt.Fprintf(&panel, "\nLast chain check: %s\n", a.Store.Setting("last_probe", "none"))
+	panel.WriteString("\n" + a.statusGaps(nodes, time.Now().Add(-12*time.Hour)))
+	panel.WriteString("\nRecent events:\n")
+	for _, e := range a.recentEvents(300) {
 		fmt.Fprintf(&panel, "%s [%s] %s\n", e.At, e.Kind, e.Text)
 	}
 	if jobs, err := a.jobs(30); err == nil {
@@ -225,6 +227,46 @@ func (a *App) postDiagnostics(w http.ResponseWriter, r *http.Request, s auth.Ses
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="wdtt-router-diagnostics-`+time.Now().UTC().Format("20060102-1504")+`.zip"`)
 	_, _ = w.Write(buf.Bytes())
+}
+
+// statusGaps lists, per server, when it did not answer the panel's status
+// check (one a minute; each answer leaves a metrics row) since a moment:
+// what "the server comes and goes" looks like from the panel. Times UTC.
+func (a *App) statusGaps(nodes []Node, since time.Time) string {
+	const gap = 100 // seconds between answers; a normal round is 60
+	var b strings.Builder
+	fmt.Fprintf(&b, "Status checks without an answer since %s UTC (gaps over %d s between answers):\n", since.UTC().Format("01-02 15:04"), gap)
+	for _, n := range nodes {
+		rows, err := a.Store.DB.Query(`SELECT at FROM metrics WHERE node_id=? AND at>=? ORDER BY at`, n.ID, since.Unix())
+		if err != nil {
+			fmt.Fprintf(&b, "%s: %v\n", n.Name, err)
+			continue
+		}
+		var prev, missed int64
+		var answers, gaps int
+		var list []string
+		for rows.Next() {
+			var at int64
+			if rows.Scan(&at) != nil {
+				continue
+			}
+			if answers > 0 && at-prev > gap {
+				missed += at - prev
+				gaps++
+				if len(list) < 100 {
+					list = append(list, fmt.Sprintf("  %s – %s  (%d s)", time.Unix(prev, 0).UTC().Format("01-02 15:04:05"), time.Unix(at, 0).UTC().Format("15:04:05"), at-prev))
+				}
+			}
+			prev = at
+			answers++
+		}
+		rows.Close()
+		fmt.Fprintf(&b, "%s: %d answers, %d gaps, %d s in gaps\n", n.Name, answers, gaps, missed)
+		for _, l := range list {
+			b.WriteString(l + "\n")
+		}
+	}
+	return b.String()
 }
 
 func safeFileName(s string) string {

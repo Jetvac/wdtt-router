@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Alert, App, Button, Card, Checkbox, Form, Input, List, Popconfirm, Select, Space, Typography } from 'antd'
+import { Alert, App, Button, Card, Checkbox, Form, Input, List, Modal, Popconfirm, Select, Space, Table, Typography } from 'antd'
 import { DeleteOutlined, SendOutlined } from '@ant-design/icons'
 import { del, get, post, put } from '../api'
 import { useJobs } from './Jobs'
 import type { NodeView } from '../types'
+import { fmtTime } from '../util'
 
 interface BotData {
   node_id: number
@@ -149,6 +150,151 @@ export default function TelegramBot({ nodes }: { nodes: NodeView[] }) {
           )}
         </>
       )}
+      <BotQueue />
     </Card>
+  )
+}
+
+interface QueueItem {
+  id: number
+  at: string
+  kind: string
+  text: string
+}
+
+interface QueueData {
+  known: boolean
+  running: boolean
+  total: number
+  items: QueueItem[]
+}
+
+const KINDS: Record<string, string> = {
+  server: 'Серверы',
+  chain: 'Цепочка',
+  wdtt: 'WDTT',
+  security: 'Безопасность',
+  jobs: 'Задачи',
+  update: 'Обновление',
+  test: 'Проверка',
+}
+
+const messagesWord = (n: number) => (n % 10 === 1 && n % 100 !== 11 ? 'сообщение' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 'сообщения' : 'сообщений')
+
+/** What the bot would send next: seen and pruned before it floods the chat. */
+function BotQueue() {
+  const [q, setQ] = useState<QueueData | null>(null)
+  const [open, setOpen] = useState(false)
+  const [selected, setSelected] = useState<number[]>([])
+  const [busy, setBusy] = useState(false)
+  const { message } = App.useApp()
+  const load = () =>
+    get<QueueData>('/api/bot/queue')
+      .then(setQ)
+      .catch(() => {})
+  useEffect(() => {
+    load()
+    const t = setInterval(load, 10000)
+    return () => clearInterval(t)
+  }, [])
+  if (!q || (!q.known && q.running)) return null
+
+  const act = async (f: () => Promise<unknown>, done: string) => {
+    setBusy(true)
+    try {
+      await f()
+      setSelected([])
+      message.success(done)
+      await load()
+    } catch (e: any) {
+      message.error(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const drop = () => act(() => post('/api/bot/queue/skip', { ids: selected }), 'Удалено из очереди')
+  const clear = () => act(() => post('/api/bot/queue/clear'), 'Очередь очищена').then(() => setOpen(false))
+
+  // Off, and the server it ran on has not reported where it stopped yet.
+  if (!q.known)
+    return (
+      <>
+        <Typography.Title level={5} style={{ marginTop: 20 }}>
+          Очередь сообщений
+        </Typography.Title>
+        <Typography.Paragraph type="secondary">
+          Бот выключен. Включённый снова на сервере, где он уже работал, он отправит события, накопившиеся с тех пор. Список появится, когда сервер сообщит, где бот
+          остановился; не дожидаясь этого, можно просто не отправлять накопившееся.
+        </Typography.Paragraph>
+        <Popconfirm title="Не отправлять накопившееся?" description="Бот начнёт с новых событий." okText="Не отправлять" cancelText="Отмена" onConfirm={clear}>
+          <Button loading={busy}>Не отправлять накопившееся</Button>
+        </Popconfirm>
+      </>
+    )
+
+  return (
+    <>
+      <Typography.Title level={5} style={{ marginTop: 20 }}>
+        Очередь сообщений
+      </Typography.Title>
+      {q.total === 0 ? (
+        <Typography.Text type="secondary">{q.running ? 'Пусто: всё отправлено.' : 'Пусто: при запуске бот не отправит ничего из прошлого.'}</Typography.Text>
+      ) : (
+        <Alert
+          type={q.running ? 'info' : 'warning'}
+          showIcon
+          title={q.running ? `Ждут отправки: ${q.total} ${messagesWord(q.total)}` : `При запуске бот отправит ${q.total} ${messagesWord(q.total)}`}
+          description="Это события, накопившиеся, пока бот их не отправлял. Удалите ненужные, чтобы не засыпать чат."
+          action={
+            <Button size="small" onClick={() => setOpen(true)}>
+              Открыть
+            </Button>
+          }
+        />
+      )}
+      <Modal
+        open={open}
+        title={`Очередь сообщений бота: ${q.total}`}
+        width={820}
+        onCancel={() => setOpen(false)}
+        footer={
+          <Space wrap>
+            <Button danger disabled={!selected.length} loading={busy} onClick={drop}>
+              Удалить выбранные{selected.length ? ` (${selected.length})` : ''}
+            </Button>
+            <Popconfirm
+              title="Очистить всю очередь?"
+              description="Бот не отправит ни одного из этих сообщений. Новые события он будет присылать как обычно."
+              okText="Очистить"
+              cancelText="Отмена"
+              onConfirm={clear}
+            >
+              <Button danger type="primary" disabled={!q.total} loading={busy}>
+                Очистить всю очередь
+              </Button>
+            </Popconfirm>
+            <Button onClick={() => setOpen(false)}>Закрыть</Button>
+          </Space>
+        }
+      >
+        <Typography.Paragraph type="secondary">
+          Удалённые сообщения пропадают только из очереди бота — в журнале событий панели они остаются.
+          {q.total > q.items.length && ` Показаны первые ${q.items.length} из ${q.total}; «Очистить всю очередь» удаляет все.`}
+        </Typography.Paragraph>
+        <Table<QueueItem>
+          rowKey="id"
+          size="small"
+          dataSource={q.items}
+          rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys as number[]) }}
+          pagination={{ pageSize: 50, hideOnSinglePage: true, showSizeChanger: false }}
+          scroll={{ y: 420 }}
+          columns={[
+            { title: 'Время', dataIndex: 'at', width: 150, render: (v: string) => fmtTime(v) },
+            { title: 'Раздел', dataIndex: 'kind', width: 120, render: (k: string) => KINDS[k] || k },
+            { title: 'Сообщение', dataIndex: 'text' },
+          ]}
+        />
+      </Modal>
+    </>
   )
 }

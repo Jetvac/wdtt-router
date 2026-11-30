@@ -59,6 +59,7 @@ func (a *App) routes() http.Handler {
 
 	m.HandleFunc("GET /api/settings", a.authed(a.getSettings))
 	m.HandleFunc("PUT /api/settings/panel", a.authed(a.putPanel))
+	m.HandleFunc("PUT /api/settings/mesh-restart", a.authed(a.putMeshRestart))
 	m.HandleFunc("POST /api/account/password", a.authed(a.changePassword))
 
 	m.HandleFunc("GET /api/jobs", a.authed(a.listJobs))
@@ -83,6 +84,9 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("POST /api/bot/code", a.authed(a.botCode))
 	m.HandleFunc("POST /api/bot/test", a.authed(a.botTest))
 	m.HandleFunc("DELETE /api/bot/chats/{id}", a.authed(a.deleteBotChat))
+	m.HandleFunc("GET /api/bot/queue", a.authed(a.getBotQueue))
+	m.HandleFunc("POST /api/bot/queue/skip", a.authed(a.skipBotQueue))
+	m.HandleFunc("POST /api/bot/queue/clear", a.authed(a.clearBotQueue))
 	// The bot's own API, authenticated by its key (no session, no CSRF).
 	m.HandleFunc("GET /api/bot/sync", a.botAuthed(a.botSync))
 	m.HandleFunc("GET /api/bot/status", a.botAuthed(a.botStatus))
@@ -878,6 +882,7 @@ func (a *App) getSettings(w http.ResponseWriter, r *http.Request, s auth.Session
 		"panel_port": a.PanelPort, "panel_ssh_key": sshKey, "panel_allow": a.entrySettings().PanelAllow, "your_ip": clientIP(r),
 		"mesh_only": a.entrySettings().PanelMeshOnly, "via_mesh": spec.MeshIP(clientIP(r)), "via_tunnel": viaTunnel(r), "mesh_url": a.meshURL(),
 		"cert_fingerprint": a.CertFingerprint(), "version": agent.Version, "xray_version": agent.XrayVersion,
+		"mesh_restart": a.meshRestartTime(), "mesh_restart_zone": panelZone(),
 	})
 }
 

@@ -232,7 +232,11 @@ func (b *Bot) pair(ctx context.Context, chat int64, name, code string) error {
 func (b *Bot) syncLoop(ctx context.Context) {
 	for ctx.Err() == nil {
 		var r SyncReply
-		err := b.panelCall(ctx, http.MethodGet, "/api/bot/sync?after="+strconv.FormatInt(b.last, 10), nil, &r)
+		q := "/api/bot/sync?after=" + strconv.FormatInt(b.last, 10)
+		if !b.synced {
+			q += "&fresh=1" // the panel then knows nothing old is due
+		}
+		err := b.panelCall(ctx, http.MethodGet, q, nil, &r)
 		if err != nil {
 			log.Printf("panel: %v", err)
 			sleep(ctx, 30*time.Second)
@@ -254,9 +258,9 @@ func (b *Bot) syncLoop(ctx context.Context) {
 				}
 				b.last = e.ID
 			}
-			if r.Last < b.last {
-				b.last = r.Last // the panel was restored from a backup
-			}
+			// Past everything the panel looked at, sent or dropped; lower
+			// when the panel was restored from a backup.
+			b.last = r.Last
 		}
 		b.saveLast()
 		sleep(ctx, 10*time.Second)

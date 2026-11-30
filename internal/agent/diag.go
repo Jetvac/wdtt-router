@@ -30,13 +30,21 @@ func Diagnostics(ctx context.Context) string {
 	fmt.Fprintf(&b, "wdtt-router agent %s, collected %s\n\n===== status\n%s\n", Version, time.Now().UTC().Format(time.RFC3339), st)
 	section("services", "systemctl", "--no-pager", "--plain", "list-units", "wdtt-router*", "warp-svc*", "x-ui*")
 	section("failed units", "systemctl", "--no-pager", "--plain", "--failed")
-	section("logs, last hour", "journalctl", "--no-pager", "-o", "short-iso", "--since", "-1h", "-u", "wdtt-router*", "-u", "warp-svc", "-n", "600")
+	// 12 hours: a problem is often looked into hours later. Xray logs
+	// warnings only, so this stays small.
+	section("logs, last 12 hours", "journalctl", "--no-pager", "-o", "short-iso", "--since", "-12h", "-u", "wdtt-router*", "-u", "warp-svc", "-n", "5000")
+	// What else touches the network: link resets, a provider's leftover
+	// script on a timer or in cron (they also wipe root's SSH keys).
+	section("kernel, last 12 hours", "journalctl", "--no-pager", "-o", "short-iso", "--since", "-12h", "-k", "-n", "400")
+	section("cron, last 12 hours", "journalctl", "--no-pager", "-o", "short-iso", "--since", "-12h", "-u", "cron", "-u", "crond", "-n", "400")
+	section("timers", "systemctl", "--no-pager", "list-timers", "--all")
 	section("firewall", "nft", "list", "ruleset")
 	section("addresses", "ip", "-brief", "address")
 	section("routes", "ip", "route")
 	section("policy rules", "ip", "rule")
 	section("listening sockets", "ss", "-lntup")
 	section("Mesh", "warp-cli", "--accept-tos", "status")
+	section("Mesh settings", "warp-cli", "--accept-tos", "settings")
 	section("disk", "df", "-h", "/")
 	section("memory", "free", "-m")
 	return Redact(b.String())

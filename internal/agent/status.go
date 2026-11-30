@@ -90,7 +90,8 @@ func specHash(b []byte) string {
 
 // Inspect reports the observed state of the host.
 func Inspect(ctx context.Context) spec.Status {
-	s := spec.Status{AgentVersion: Version, Arch: runtime.GOARCH, Problems: []string{}, Features: []string{spec.FeatureLink}}
+	s := spec.Status{AgentVersion: Version, Arch: runtime.GOARCH, Problems: []string{}, Features: []string{spec.FeatureLink, spec.FeatureBotBookmark}}
+	s.BotCursor = botBookmark()
 	s.Hostname, _ = os.Hostname()
 	s.OS = osRelease()["PRETTY_NAME"]
 	if out, err := exec.Command("uname", "-r").Output(); err == nil {
@@ -139,6 +140,7 @@ func Inspect(ctx context.Context) spec.Status {
 			s.MeshStatus = "Not registered"
 		}
 		s.MeshIP = MeshAddress()
+		s.MeshMemMB, s.MeshRestarts = warpMemMB(), warpRestarts()
 	}
 	s.XrayVersion = xrayInstalledVersion()
 	s.XrayInstalled = s.XrayVersion != ""

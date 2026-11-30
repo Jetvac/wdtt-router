@@ -1119,6 +1119,17 @@
    "username": "admin"
   }
  ],
+ "/api/bot/queue": {
+  "known": true,
+  "running": false,
+  "total": 4,
+  "items": [
+   {"id": 101, "at": "2026-11-29T21:14:02Z", "kind": "server", "text": "🔴 Сервер exit-de не отвечает (SSH: i/o timeout)"},
+   {"id": 102, "at": "2026-11-29T21:16:05Z", "kind": "server", "text": "🟢 Сервер exit-de снова на связи (был недоступен 2 мин)"},
+   {"id": 103, "at": "2026-11-30T06:35:40Z", "kind": "chain", "text": "🔴 Цепочка не работает: TCP через цепочку не отвечает"},
+   {"id": 104, "at": "2026-11-30T06:38:11Z", "kind": "chain", "text": "🟢 Цепочка снова работает"}
+  ]
+ },
  "/api/settings": {
   "cert_fingerprint": "F7:00:BA:73:C3:71:52:57:71:DD:19:FD:28:D6:01:68:3A:4E:37:78:77:72:AE:71:03:76:E7:6B:36:74:E5:F1",
   "panel_allow": [],
@@ -1126,6 +1137,8 @@
   "version": "1.0.0-rc1",
   "xray_version": "26.10.31",
   "your_ip": "192.0.2.55",
+  "mesh_restart": "00:00",
+  "mesh_restart_zone": "Europe/Moscow",
   "panel_ssh_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample wdtt-router-panel"
  },
  "/api/nodes/1/plan": {
